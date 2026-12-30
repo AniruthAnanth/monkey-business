@@ -50,9 +50,9 @@ jobs:
           path: site
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deploy
-  next: # only after a good look: a broken one is tried again by the timer above, once an hour
+  next: # also after a look that failed: the timer above cannot be relied on
     needs: poll
-    if: ${{ !cancelled() && needs.poll.result == 'success' }}
+    if: ${{ !cancelled() && needs.poll.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write
