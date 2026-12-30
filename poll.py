@@ -18,7 +18,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import exchange
 import fund
 
-STATE, SALT, ROUNDS = "state", b"monkey-business", 300_000
+STATE, ROUNDS = "state", 300_000
+BLOCK, PARTS = 4096, 16  # everything encrypted has the same length and number, or that would tell how many deposits there are
 SECONDS = 60  # that a run takes at least
 
 
@@ -34,8 +35,8 @@ def code(purpose):
 
 
 def seal(key, value):
-    nonce = secrets.token_bytes(12)
-    return nonce + AESGCM(key).encrypt(nonce, json.dumps(value).encode(), None)
+    nonce, text = secrets.token_bytes(12), json.dumps(value).encode()
+    return nonce + AESGCM(key).encrypt(nonce, text.ljust(-(-len(text) // BLOCK) * BLOCK), None)
 
 
 def unseal(key, raw):
@@ -46,9 +47,9 @@ def state_key():
     return hashlib.sha256(b"state" + os.environ["SITE_KEY"].encode()).digest()
 
 
-def page_for(owner_of, value):
+def page_for(owner_of, value, salt):
     """-> (name, text) of a part of data.json that only who knows the code can find and read"""
-    made = hashlib.pbkdf2_hmac("sha256", owner_of.encode(), SALT, ROUNDS, 48)
+    made = hashlib.pbkdf2_hmac("sha256", owner_of.encode(), salt.encode(), ROUNDS, 48)
     return made[:16].hex(), base64.b64encode(seal(made[16:], value)).decode()
 
 
@@ -65,22 +66,28 @@ def try_often(read):
 
 
 def look(account, now):
-    """-> what the activities add up to, $ from selling everything now, $ at middle prices, does the cash fit?"""
+    """-> what the activities add up to, $ from selling everything now, $ at middle prices, does the cash fit?,
+    how far the profit was below and above that in the last half hour"""
     for wait in (20, 20, 0):  # a trade between two requests makes them differ for a moment
-        book = exchange.read_book(try_often(account.activities), exchange.day_of(now))
+        activities = try_often(account.activities)
+        book = exchange.read_book(activities, exchange.day_of(now))
         cash, positions = try_often(account.cash), try_often(account.positions)
         there = {slug: float(p["netPositionDecimal"]) for slug, p in positions.items() if float(p["netPositionDecimal"])}
         fits = abs(book.cash - cash) < .1 and all(abs(book.held.get(s, 0) - there.get(s, 0)) < .01 for s in {*book.held, *there})
         if fits:
             break
         time.sleep(wait)
-    sold = middle = book.cash
+    middle, each = book.cash, {}
     for slug, contracts in book.held.items():
         closed_value = exchange.money(positions.get(slug) or {}, "cashValue")
-        brings, between = exchange.worth(contracts, try_often(lambda: exchange.offers(slug)), closed_value, now)
-        sold, middle = sold + brings, middle + between
+        each[slug], between = exchange.worth(contracts, try_often(lambda: exchange.offers(slug)), closed_value, now)
+        middle += between
         time.sleep(.15)
-    return book, sold, middle, fits
+    try:
+        swing = exchange.swing(activities, book, each, now)
+    except Exception:
+        swing = 0., 0.  # without the past prices the page shows one number
+    return book, book.cash + sum(each.values()), middle, fits, swing
 
 
 def key_of(at, amount):
@@ -91,9 +98,11 @@ def remember(state, book, now, worth):
     """New money gets its units, and today its worth"""
     there = {key_of(at, amount) for at, _, amount in book.moves}
     for gone in [m for m in state["moves"] if m["key"] not in there]:  # taken back by the bank: as if it never came
-        state["moves"].remove(gone)
-        for m in state["moves"]:
-            m["worth"] -= gone["amount"] if m["at"] > gone["at"] else 0.
+        i = state["moves"].index(gone)
+        del state["moves"][i]
+        for m in state["moves"][i:]:  # they are in the order in which they came
+            m["worth"] -= gone["amount"]
+        state["last"][1] -= gone["amount"]
     known = {m["key"] for m in state["moves"]}
     found = [move for move in book.moves if key_of(move[0], move[2]) not in known]
     keys = [key_of(at, amount) for at, _, amount in sorted(found)]
@@ -131,28 +140,35 @@ def since(days, today, back):
     return worth - last - (put_in - had)
 
 
-def shown(state, deposits, put_in, now, worth, middle, fits):
+def shown(state, deposits, put_in, now, worth, middle, fits, swing):
+    """What everybody may see, and in "sealed" the rest: for who has the code of a deposit, or of the owner"""
     days, today = state["days"], exchange.day_of(now).isoformat()
     price, (_, per_dollar, per_night, fees) = days[today][2], state["rates"]
+    came = sum(d.amount for d in deposits)
     yesterday = (date.fromisoformat(today) - timedelta(1)).isoformat()
     profit, made = worth - put_in, daily(days)
     moves = sorted(state["moves"], key=lambda m: m["at"])
     each = [dict(id=code("deposit " + m["key"]), at=float(m["key"].split()[0]), bonus="BONUS" in d.kind,
                  amount=d.amount, units=d.units, price=d.price, now=price, worth=d.units * price, out=d.out,
-                 profit=d.units * price + d.out - d.amount, share=d.units * price / worth if worth else 0)
+                 profit=d.units * price + d.out - d.amount, share=d.units * price / worth if worth else 0,
+                 swing=[d.units * price * s / worth if worth else 0 for s in swing])
             for d, m in zip(deposits, [m for m in moves if m["amount"] > 0])]
-    if abs(sum(d["worth"] for d in each) - worth) > .005 or abs(sum(d["profit"] for d in each) - profit) > .005:
+    if any(d.units for d in deposits) and (abs(sum(d["worth"] for d in each) - worth) > .005 or abs(sum(d["profit"] for d in each) - profit) > .005):
         raise Stop("the deposits do not add up to the account")
-    sealed = dict([page_for(code("owner"), {"deposits": each}), *(page_for(d["id"], {"deposit": d}) for d in each)])
-    return dict(
-        updated=int(now), worth=round(worth, 2), middle=round(middle, 2), put_in=put_in, came=sum(d.amount for d in deposits),
-        profit=round(profit, 2), growth=round(price - 1, 3), fits=fits,
-        today=round(since(days, today, 1), 2) if yesterday in days else None, week=round(since(days, today, 7), 2),
+    whole = dict(
+        worth=worth, middle=middle, put_in=put_in, came=came, profit=profit, growth=price - 1, swing=swing,
+        today=since(days, today, 1) if yesterday in days else None, week=since(days, today, 7),
         per_dollar=per_dollar, per_night=per_night, fees=fees,
         up=sum(v > .005 for _, v in made), of=len(made), fall=fund.fall(p for _, (*_, p) in sorted(days.items())),
         best=max(made, key=lambda d: d[1], default=None), worst=min(made, key=lambda d: d[1], default=None),
-        estimated=state["estimated"], days=[[day, round(v, 2), had] for day, (v, had, _) in sorted(days.items())],
-        sealed=dict(sorted(sealed.items())))
+        estimated=state["estimated"], days=[[day, *end] for day, end in sorted(days.items())])
+    salt = secrets.token_hex(8)  # so the parts have new names at every look
+    sealed = dict(page_for(name, rounded(value), salt) for name, value in [
+        (code("owner"), {"whole": whole, "deposits": each}), *((d["id"], {"deposit": d}) for d in each)])
+    while len(sealed) < PARTS:
+        sealed[secrets.token_hex(16)] = base64.b64encode(secrets.token_bytes(12 + BLOCK + 16)).decode()
+    return dict(salt=salt, updated=int(now), fits=fits, per_dollar=per_dollar, sealed=dict(sorted(sealed.items())),
+                percent=[round((profit + s) / came, 3) if came else 0 for s in swing])
 
 
 def rounded(x):
@@ -167,9 +183,13 @@ def main(folder):
     with open(STATE, "rb") as file:
         state = unseal(state_key(), file.read())
     account, now = exchange.Account(os.environ["POLYMARKET_KEY_ID"], os.environ["POLYMARKET_SECRET_KEY"]), time.time()
-    book, worth, middle, fits = look(account, now)
+    book, worth, middle, fits, swing = look(account, now)
+    then, profit = state["last"][0], state["last"][1] - sum(m["amount"] for m in state["moves"])
     deposits, put_in = remember(state, book, now, worth)
-    data = rounded(shown(state, deposits, put_in, now, worth, middle, fits))
+    if now - then < 1.4 * exchange.WINDOW:  # the look before belongs to the range too
+        change = profit - (worth - put_in)
+        swing = min(swing[0], change), max(swing[1], change)
+    data = shown(state, deposits, put_in, now, worth, middle, fits, swing)
     with open(f"{folder}/data.json", "w") as file:
         json.dump(data, file)
     with open(STATE, "wb") as file:

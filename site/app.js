@@ -34,7 +34,7 @@ function table(rows, head) {
 
 // ---- the graph: worth, and the money put in ----
 
-function graph(days) {
+function graph(days, estimated) {
   const W = 520, H = 200, left = 34, right = 8, top = 12, bottom = 24, NS = "http://www.w3.org/2000/svg";
   const add = (tag, at, text) => {
     const e = document.createElementNS(NS, tag);
@@ -67,7 +67,7 @@ function graph(days) {
   const dot = add("circle", {r: 4, fill: "currentColor", visibility: "hidden"});
   const figure = make("figure"), said = make("figcaption");
   const tell = i => {
-    const d = days[i], about = data.estimated.includes(d[0]) ? "about " : "";
+    const d = days[i], about = estimated.includes(d[0]) ? "about " : "";
     said.textContent = `${day(d[0])}: worth ${about}${dollars(d[1])} (line), put in ${dollars(d[2])} (dashes)`;
   };
   svg.addEventListener("pointermove", e => {
@@ -87,18 +87,49 @@ function graph(days) {
   return figure;
 }
 
-// ---- the three pages ----
+// ---- the pages ----
 
-const head = (name, worth, came, out, profit) => [make("p", name), table([
-  ["Worth", dollars(worth)],
-  ["Put in", dollars(came)],
-  ...(out > .004 ? [["Taken out", dollars(out)]] : []),
-  ["Profit", gain(profit) + (came ? ` (${percent(profit / came)})` : "")],
-])];
+// from the lowest to the highest of the last half hour, or one number if they look the same
+function range(low, high, form) {
+  const [a, b] = [form(low), form(high)];
+  return a === b ? a : `${a} to ${b}`;
+}
 
-function whole() {
-  const d = data, ofDay = x => x ? `${gain(x[1])}, ${day(x[0])}` : "–";
-  view.replaceChildren(...head("Whole portfolio, if everything was sold right now:", d.worth, d.came, d.came - d.put_in, d.profit), graph(d.days), table([
+function front() {
+  view.replaceChildren(table([
+    ["P&L, over the last 30 min", range(...data.percent, percent)],
+    ["Made per $1 bet", cents(data.per_dollar)],
+  ]));
+}
+
+function head(name, d, came, out) {
+  const [low, high] = d.swing;
+  return [make("p", name), table([
+    ["Worth", dollars(d.worth)],
+    ["Over the last 30 min", range(d.worth + low, d.worth + high, dollars)],
+    ["Put in", dollars(came)],
+    ...(out > .004 ? [["Taken out", dollars(out)]] : []),
+    ["Profit", gain(d.profit) + (came ? ` (${percent(d.profit / came)})` : "")],
+    ["Over the last 30 min", range(d.profit + low, d.profit + high, gain)],
+  ])];
+}
+
+function deposit(d) {
+  view.replaceChildren(...head(`Deposit ${d.id}, if cashed out right now:`, d, d.amount, d.out), table([
+    ["Came in", moment(d.at) + (d.bonus ? ", bonus" : "")],
+    ["Share of the portfolio", (100 * d.share).toFixed(1) + "%"],
+    ["Price of a unit then", "$" + d.price.toFixed(4)],
+    ["Price of a unit now", "$" + d.now.toFixed(4)],
+  ]), back());
+}
+
+function owner(d, deposits) {
+  const ofDay = x => x ? `${gain(x[1])}, ${day(x[0])}` : "–", box = make("div");
+  box.className = "scroll";
+  box.append(table(deposits.map(d => [d.id, moment(d.at), dollars(d.amount), dollars(d.worth), gain(d.profit)]),
+                   ["ID", "Came in", "Put in", "Worth", "Profit"]));
+  view.replaceChildren(...head("Whole portfolio, if everything was sold right now:", d, d.came, d.came - d.put_in),
+                       graph(d.days, d.estimated), table([
     ["Today", d.today === null ? "–" : gain(d.today)],
     ["Last 7 days", gain(d.week)],
     ["Growth of $1 since day one", `$${(1 + d.growth).toFixed(3)} (${percent(d.growth)})`],
@@ -110,41 +141,23 @@ function whole() {
     ["Deepest fall from a high", percent(d.fall)],
     ["Fees paid", dollars(d.fees)],
     ["Worth at middle prices", dollars(d.middle)],
-  ]));
-}
-
-function deposit(d) {
-  const rows = [
-    ["Came in", moment(d.at) + (d.bonus ? ", bonus" : "")],
-    ["Share of the portfolio", (100 * d.share).toFixed(1) + "%"],
-    ["Price of a unit then", "$" + d.price.toFixed(4)],
-    ["Price of a unit now", "$" + d.now.toFixed(4)],
-  ];
-  view.replaceChildren(...head(`Deposit ${d.id}, if cashed out right now:`, d.worth, d.amount, d.out, d.profit), table(rows), back());
-}
-
-function every(deposits) {
-  const box = make("div");
-  box.className = "scroll";
-  box.append(table(deposits.map(d => [d.id, moment(d.at), dollars(d.amount), dollars(d.worth), gain(d.profit)]),
-                   ["ID", "Came in", "Put in", "Cash out", "Profit"]));
-  view.replaceChildren(make("p", "All deposits, if cashed out right now:"), box, back());
+  ]), make("p", "All deposits:"), box, back());
 }
 
 function back() {
-  const a = make("a", "Whole portfolio");
+  const a = make("a", "Back");
   a.href = "#";
   return a;
 }
 
-// ---- opening a deposit: its numbers are encrypted with its ID ----
+// ---- opening a page: its numbers are encrypted with its code ----
 
 const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
 
 async function unlock(code) {
   const text = new TextEncoder(), key = await crypto.subtle.importKey("raw", text.encode(code), "PBKDF2", false, ["deriveBits"]);
   const made = new Uint8Array(await crypto.subtle.deriveBits(
-    {name: "PBKDF2", hash: "SHA-256", salt: text.encode("monkey-business"), iterations: 300000}, key, 384));
+    {name: "PBKDF2", hash: "SHA-256", salt: text.encode(data.salt), iterations: 300000}, key, 384));
   const found = data.sealed[Array.from(made.slice(0, 16), b => b.toString(16).padStart(2, "0")).join("")];
   if (!found) return null;
   const raw = bytes(found), aes = await crypto.subtle.importKey("raw", made.slice(16), "AES-GCM", false, ["decrypt"]);
@@ -166,11 +179,11 @@ const asked = () => tidy(location.hash.replace(/%[0-9a-f]{2}/gi, ""));
 async function draw() {
   if (!data) return;
   const code = asked();
-  if (!code) return whole();
+  if (!code) return front();
   const found = await unlock(code);
   if (code !== asked()) return;  // another one was asked for meanwhile
   if (!found) view.replaceChildren(make("p", `No deposit has the ID ${code}. A new one can take an hour to show up.`), back());
-  else if (found.deposits) every(found.deposits);
+  else if (found.deposits) owner(found.whole, found.deposits);
   else deposit(found.deposit);
 }
 

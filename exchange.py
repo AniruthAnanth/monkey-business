@@ -185,3 +185,50 @@ def worth(contracts, book, closed_value, now):
     best = buyers[0][0] if buyers else 0.
     near = sellers and sellers[0][0] - best < .2
     return brings - round(fee, 2), held * ((best + sellers[0][0]) / 2 if near else best)
+
+
+# ---- how that moved in the last half hour ----
+
+WINDOW = 1800
+
+
+def buyers_by_minute(slug, now):
+    """-> {minute: (the best buyer's price of YES, of NO)}, from the public price history"""
+    answer = get(f"https://gateway.polymarket.us/v1/price-history?symbol={slug}&timestamp.startTimestamp={int(now) - WINDOW - 300}"
+                 f"&timestamp.endTimestamp={int(now)}&fidelity=1")
+    return {p["timestamp"]: (1 - p["shortPrice"], 1 - p["longPrice"]) for p in answer.get("history") or []
+            if p.get("shortPrice") is not None and p.get("longPrice") is not None}
+
+
+def swing(activities, book, brings, now, pause=.15):
+    """-> how far the profit was below and above the one of now, $. brings: market -> $ from selling it now.
+    A contract was worth what it brings now, changed by as much as the best buyer's price was different then"""
+    start, times = now - WINDOW, sorted((unix(time_of(a)), i) for i, a in enumerate(activities) if time_of(a))
+    minutes, books = range(int(start // 60 + 1) * 60, int(now), 60), {}
+    for t in minutes:
+        so_far = [activities[i] for at, i in times if at <= t]
+        if len(so_far) not in books:
+            books[len(so_far)] = read_book(so_far, day_of(t))
+        books[t] = books[len(so_far)]
+    past = {}
+    for slug in {slug for t in minutes for slug in books[t].held}:
+        past[slug] = sorted(buyers_by_minute(slug, now).items())
+        time.sleep(pause)
+
+    def value(slug, contracts, t):
+        side = contracts < 0
+        then = next((prices[side] for minute, prices in reversed(past[slug]) if minute <= t), None)
+        if slug not in book.held:
+            return None if then is None else abs(contracts) * (then - fee_rate(now) * then * (1 - then))
+        each = brings[slug] / abs(book.held[slug])
+        return abs(contracts) * (each if then is None else min(1., max(0., each + then - past[slug][-1][1][side])))
+
+    def profit(b):
+        return b.cash - sum(amount for *_, amount in b.moves)
+
+    was = [0.]
+    for t in minutes:
+        values = [value(slug, contracts, t) for slug, contracts in books[t].held.items()]
+        if None not in values:
+            was.append(profit(books[t]) + sum(values) - profit(book) - sum(brings.values()))
+    return min(was), max(was)
