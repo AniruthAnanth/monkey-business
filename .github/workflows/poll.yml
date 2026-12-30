@@ -1,0 +1,37 @@
+name: poll
+on:
+  schedule:
+    - cron: "7,37 * * * *" # GitHub may start it some minutes late
+  workflow_dispatch:
+permissions:
+  contents: write # the state branch
+  pages: write
+  id-token: write
+concurrency:
+  group: poll
+jobs:
+  poll:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install
+        run: python3 -m venv .venv && .venv/bin/pip install -q --require-hashes --only-binary :all: -r requirements.txt
+      - name: Get what the last look kept
+        run: git fetch -q origin state && git show FETCH_HEAD:state > state
+      - name: Look
+        run: .venv/bin/python poll.py site
+        env:
+          POLYMARKET_KEY_ID: ${{ secrets.POLYMARKET_KEY_ID }}
+          POLYMARKET_SECRET_KEY: ${{ secrets.POLYMARKET_SECRET_KEY }}
+          SITE_KEY: ${{ secrets.SITE_KEY }}
+      - name: Keep it for the next look
+        run: ./keep.sh
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deploy

@@ -1,0 +1,175 @@
+"""Reads one Polymarket US account and what it would bring. Only GET requests: nothing here can place an order."""
+import base64
+import json
+import re
+import time
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+HOME = ZoneInfo("America/Chicago")
+PAGES = 200  # of 100 activities
+
+
+def day_of(t) -> date:
+    return datetime.fromtimestamp(t, HOME).date()
+
+
+def unix(text):
+    """2026-12-18T03:20:40.835246704Z, with as many digits as there are"""
+    whole, _, rest = text.rstrip("Z").partition(".")
+    return datetime.fromisoformat(whole + "+00:00").timestamp() + float(f"0.{rest or 0}")
+
+
+def get(address, headers=None):
+    request = urllib.request.Request(address, headers={"User-Agent": "research-client"} | (headers or {}))
+    with urllib.request.urlopen(request, timeout=20) as answer:
+        return json.load(answer)
+
+
+class Account:
+    def __init__(self, key_id, secret):
+        self.id, self.key = key_id, Ed25519PrivateKey.from_private_bytes(base64.b64decode(secret)[:32])
+
+    def get(self, path, query=""):
+        now = str(int(time.time() * 1000))
+        signature = base64.b64encode(self.key.sign(f"{now}GET{path}".encode())).decode()
+        return get("https://api.polymarket.us" + path + query, {
+            "X-PM-Access-Key": self.id, "X-PM-Timestamp": now, "X-PM-Signature": signature})
+
+    def activities(self):
+        found, cursor = [], ""
+        for _ in range(PAGES):
+            page = self.get("/v1/portfolio/activities", "?limit=100" + (cursor and f"&cursor={urllib.parse.quote(cursor, '')}"))
+            found += page.get("activities") or []
+            cursor = page.get("nextCursor") or ""
+            if page.get("eof") or not cursor:
+                return found
+        raise RuntimeError("more activities than expected")
+
+    def positions(self):
+        return self.get("/v1/portfolio/positions").get("positions") or {}
+
+    def cash(self):
+        return float(self.get("/v1/account/balances")["balances"][0]["buyingPower"])
+
+
+# ---- what the activities add up to ----
+
+@dataclass
+class Book:
+    """Everything here comes from the list of activities alone, so that cash and bets always fit together"""
+    cash: float = 0.
+    bought: float = 0.  # $ paid for all bets ever, with fees
+    fees: float = 0.
+    held: dict = field(default_factory=lambda: defaultdict(float))  # market -> contracts, NO below zero
+    cost: dict = field(default_factory=lambda: defaultdict(float))  # of what is held
+    flow: dict = field(default_factory=lambda: defaultdict(float))  # $ that the trades of a market brought, before fees
+    moves: list = field(default_factory=list)  # (time, kind, $) in and out
+    nights: float = 0.  # $ in bets at midnight, added up over all nights
+
+
+def money(x, name):
+    return float((x.get(name) or {}).get("value") or 0)
+
+
+def time_of(activity):
+    if activity.get("positionResolution"):
+        return activity["positionResolution"].get("updateTime")
+    return (activity.get("trade") or activity.get("accountBalanceChange") or {}).get("createTime")
+
+
+def add_trade(book, trade):
+    mine = trade["aggressor"] if trade.get("isAggressor") else trade["passive"]
+    slug, buy, yes = trade["marketSlug"], mine["action"] == "ORDER_ACTION_BUY", mine["outcomeSide"].endswith("_YES")
+    contracts, paid, price = float(trade["qtyDecimal"]), money(trade, "cost"), money(trade, "price")  # paid: with the fee
+    before_fee, sign = contracts * (price if yes else 1 - price), -1 if buy else 1
+    had = book.held[slug]
+    book.fees += (before_fee - paid) * sign
+    book.cash += paid * sign
+    book.flow[slug] += before_fee * sign
+    book.held[slug] += contracts if buy == yes else -contracts
+    if buy:
+        book.bought += paid
+        book.cost[slug] += paid
+    else:
+        book.cost[slug] *= 1 - min(1., contracts / abs(had)) if had else 0.
+
+
+def add_result(book, result):
+    """The exchange gives the profit before fees. A contract pays $1 or nothing, or a part of it after a tied game"""
+    slug = result["marketSlug"]
+    most = abs(book.held.pop(slug, 0.))
+    paid = money(result.get("afterPosition") or {}, "realized") - book.flow.pop(slug, 0.)
+    book.cash += next((sure for sure in (0., most) if abs(paid - sure) < .05 * most), min(most, max(0., paid)))
+    book.cost.pop(slug, None)
+
+
+def add_change(book, at, kind, change):
+    if not str(change.get("status")).endswith("COMPLETED"):
+        return
+    amount = money(change, "amount")
+    amount = -abs(amount) if "WITHDRAWAL" in kind else amount
+    book.cash += amount
+    if not re.search("REBATE|LIQUIDITY|REWARD", kind):  # those are earned
+        book.moves.append((at, kind.removeprefix("ACTIVITY_TYPE_"), amount))
+
+
+def read_book(activities, today):
+    book, night = Book(), None
+    for activity in sorted((a for a in activities if time_of(a)), key=time_of):
+        at, kind = unix(time_of(activity)), activity.get("type", "")
+        night = night or day_of(at)
+        while night < day_of(at):
+            book.nights += sum(book.cost.values())
+            night += timedelta(1)
+        if kind == "ACTIVITY_TYPE_TRADE":
+            add_trade(book, activity["trade"])
+        elif kind == "ACTIVITY_TYPE_POSITION_RESOLUTION":
+            add_result(book, activity["positionResolution"])
+        elif activity.get("accountBalanceChange"):
+            add_change(book, at, kind, activity["accountBalanceChange"])
+    while night and night < today:
+        book.nights += sum(book.cost.values())
+        night += timedelta(1)
+    book.held = {slug: n for slug, n in book.held.items() if abs(n) > 1e-6}
+    return book
+
+
+# ---- what the bets would bring ----
+
+def fee_rate(now):
+    """Of price * (1 - price). It may go up in 2027: until that is known the higher one counts"""
+    return .0695 if now < 1798761600 else .11
+
+
+def offers(slug):
+    """-> buyers and sellers of YES as (price, contracts), best first. None: the market is not open"""
+    market = get(f"https://gateway.polymarket.us/v1/markets/{slug}/book?_={time.time():.3f}")["marketData"]
+    if market.get("state") != "MARKET_STATE_OPEN":
+        return None
+    def side(name):
+        return [(float(x["px"]["value"]), float(x["qty"])) for x in market.get(name) or []]
+    return sorted(side("bids"), reverse=True), sorted(side("offers"))
+
+
+def worth(contracts, book, closed_value, now):
+    """-> $ from selling all of it now, and $ at the middle of buyer and seller"""
+    held = abs(contracts)
+    if not book or not (book[0] or book[1]):
+        return closed_value, closed_value  # waits for its result: the exchange's own number
+    buyers, sellers = book if contracts > 0 else ([(1 - p, n) for p, n in book[1]], [(1 - p, n) for p, n in book[0]])
+    left, brings, fee = held, 0., 0.
+    for price, n in buyers:
+        sold = min(left, n)
+        left -= sold
+        brings += sold * price
+        fee += fee_rate(now) * sold * price * (1 - price)
+    best = buyers[0][0] if buyers else 0.
+    near = sellers and sellers[0][0] - best < .2
+    return brings - round(fee, 2), held * ((best + sellers[0][0]) / 2 if near else best)

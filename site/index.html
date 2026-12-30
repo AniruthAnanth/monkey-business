@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'">
+<title>Monkey Business</title>
+<link rel="stylesheet" href="style.css">
+<main>
+  <h1>Monkey Business</h1>
+  <div id="view" aria-live="polite">Loading…</div>
+  <form id="look">
+    <label for="code">Deposit ID</label>
+    <input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="16 characters">
+    <button>Show</button>
+  </form>
+  <p id="note"></p>
+</main>
+<script src="app.js"></script>
+</html>
