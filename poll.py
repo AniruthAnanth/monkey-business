@@ -19,7 +19,7 @@ import exchange
 import fund
 
 STATE, SALT, ROUNDS = "state", b"monkey-business", 300_000
-SECONDS = 150  # that a run takes at least
+SECONDS = 60  # that a run takes at least
 
 
 class Stop(Exception):

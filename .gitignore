@@ -4,3 +4,5 @@ seed.json
 .site_key
 site/data.json
 __pycache__/
+.DS_Store
+.venv/

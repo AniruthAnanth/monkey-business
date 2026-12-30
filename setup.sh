@@ -32,6 +32,6 @@ open("state", "wb").write(poll.seal(poll.state_key(), json.load(open("seed.json"
   sh keep.sh; rm state
 fi
 gh workflow enable poll.yml -R "$repo"; gh workflow run poll.yml -R "$repo"
-echo; echo "Done. The site updates itself in a minute or two, then every 30 minutes:"
+echo; echo "Done. The site updates itself in a minute or two, then about every 30 minutes:"
 gh api "repos/$repo/pages" --jq .html_url
 echo "This code opens the list of all your deposits there, keep it secret: $(uv run -q --with cryptography==51.0.1 python3 -c 'import poll; print(poll.code("owner"))')"

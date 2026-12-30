@@ -19,7 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install
-        run: python3 -m venv .venv && .venv/bin/pip install -q --require-hashes --only-binary :all: -r requirements.txt
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q --require-hashes --only-binary :all: -r requirements.txt
       - name: Get what the last look kept
         run: git fetch -q origin state && git show FETCH_HEAD:state > state
       - name: Look
