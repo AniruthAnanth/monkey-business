@@ -1,8 +1,12 @@
 name: poll
 on:
   schedule:
-    - cron: "3-58/5 * * * *" # the shortest that GitHub allows, and it may start some minutes late
+    - cron: "17 * * * *" # GitHub starts these late or not at all, so each look starts the next one. This one is for when that chain broke
   workflow_dispatch:
+    inputs:
+      wait:
+        type: boolean
+        default: false
 permissions:
   contents: write # the state branch
   pages: write
@@ -10,7 +14,16 @@ permissions:
 concurrency:
   group: poll
 jobs:
+  pause: # the environment's timer holds the run for 3 minutes, no machine runs meanwhile
+    if: inputs.wait
+    runs-on: ubuntu-24.04
+    permissions: {}
+    environment: pause
+    steps:
+      - run: "true"
   poll:
+    needs: pause
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment:
@@ -37,3 +50,13 @@ jobs:
           path: site
       - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         id: deploy
+  next: # only after a good look: a broken one is tried again by the timer above, once an hour
+    needs: poll
+    if: ${{ !cancelled() && needs.poll.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run poll.yml -R "$GITHUB_REPOSITORY" -f wait=true
+        env:
+          GH_TOKEN: ${{ github.token }}

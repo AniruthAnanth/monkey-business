@@ -32,6 +32,7 @@ open("state", "wb").write(poll.seal(poll.state_key(), json.load(open("seed.json"
   sh keep.sh; rm state
 fi
 gh api "repos/$repo/pages" --silent 2>/dev/null || gh api -X POST "repos/$repo/pages" -f build_type=workflow --silent
+gh api -X PUT "repos/$repo/environments/pause" -F wait_timer=3 >/dev/null # minutes between two looks: without it they would follow each other at once
 gh workflow enable poll.yml -R "$repo"; gh workflow run poll.yml -R "$repo"
 echo; echo "Done. The site updates itself in a minute or two, then about every 5 minutes:"
 gh api "repos/$repo/pages" --jq .html_url
