@@ -11,7 +11,7 @@ import os
 import secrets
 import sys
 import time
-from datetime import date
+from datetime import date, timedelta
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -19,6 +19,7 @@ import exchange
 import fund
 
 STATE, SALT, ROUNDS = "state", b"monkey-business", 300_000
+SECONDS = 150  # that a run takes at least
 
 
 class Stop(Exception):
@@ -88,6 +89,11 @@ def key_of(at, amount):
 
 def remember(state, book, now, worth):
     """New money gets its units, and today its worth"""
+    there = {key_of(at, amount) for at, _, amount in book.moves}
+    for gone in [m for m in state["moves"] if m["key"] not in there]:  # taken back by the bank: as if it never came
+        state["moves"].remove(gone)
+        for m in state["moves"]:
+            m["worth"] -= gone["amount"] if m["at"] > gone["at"] else 0.
     known = {m["key"] for m in state["moves"]}
     found = [move for move in book.moves if key_of(move[0], move[2]) not in known]
     keys = [key_of(at, amount) for at, _, amount in sorted(found)]
@@ -96,9 +102,13 @@ def remember(state, book, now, worth):
     put_in = sum(m["amount"] for m in state["moves"])
     if abs(put_in - sum(amount for *_, amount in book.moves)) > .005:
         raise Stop("money in and out does not add up with what was counted before")
-    deposits = fund.register([fund.Move(m["at"], m["kind"], m["amount"], m["worth"]) for m in state["moves"]])
-    state["days"][exchange.day_of(now).isoformat()] = [worth, put_in, fund.price_of(worth, deposits)]
+    deposits, last = fund.register([fund.Move(m["at"], m["kind"], m["amount"], m["worth"]) for m in state["moves"]])
+    state["days"][exchange.day_of(now).isoformat()] = [worth, put_in, fund.price_of(worth, deposits, last)]
     state["last"] = [now, worth]
+    today, profit = exchange.day_of(now).isoformat(), worth - put_in
+    if state.get("rates", [""])[0] != today:  # once a day and not at every look, or everybody could read each trade from them
+        state["rates"] = [today, round(profit / book.bought, 3) if book.bought else 0,
+                          round(profit / book.nights, 3) if book.nights else 0, round(book.fees, 2)]
     return deposits, put_in
 
 
@@ -121,11 +131,13 @@ def since(days, today, back):
     return worth - last - (put_in - had)
 
 
-def shown(state, book, deposits, put_in, now, worth, middle, fits):
-    days, today, price = state["days"], exchange.day_of(now).isoformat(), fund.price_of(worth, deposits)
+def shown(state, deposits, put_in, now, worth, middle, fits):
+    days, today = state["days"], exchange.day_of(now).isoformat()
+    price, (_, per_dollar, per_night, fees) = days[today][2], state["rates"]
+    yesterday = (date.fromisoformat(today) - timedelta(1)).isoformat()
     profit, made = worth - put_in, daily(days)
     moves = sorted(state["moves"], key=lambda m: m["at"])
-    each = [dict(id=code("deposit " + m["key"]), at=d.at, day=exchange.day_of(d.at).isoformat(), bonus="BONUS" in d.kind,
+    each = [dict(id=code("deposit " + m["key"]), at=float(m["key"].split()[0]), bonus="BONUS" in d.kind,
                  amount=d.amount, units=d.units, price=d.price, now=price, worth=d.units * price, out=d.out,
                  profit=d.units * price + d.out - d.amount, share=d.units * price / worth if worth else 0)
             for d, m in zip(deposits, [m for m in moves if m["amount"] > 0])]
@@ -133,12 +145,13 @@ def shown(state, book, deposits, put_in, now, worth, middle, fits):
         raise Stop("the deposits do not add up to the account")
     sealed = dict([page_for(code("owner"), {"deposits": each}), *(page_for(d["id"], {"deposit": d}) for d in each)])
     return dict(
-        updated=int(now), worth=worth, middle=middle, put_in=put_in, profit=profit, growth=price - 1, fits=fits,
-        today=since(days, today, 1), week=since(days, today, 7),
-        per_dollar=profit / book.bought if book.bought else 0, per_night=profit / book.nights if book.nights else 0,
+        updated=int(now), worth=round(worth, 2), middle=round(middle, 2), put_in=put_in, came=sum(d.amount for d in deposits),
+        profit=round(profit, 2), growth=round(price - 1, 3), fits=fits,
+        today=round(since(days, today, 1), 2) if yesterday in days else None, week=round(since(days, today, 7), 2),
+        per_dollar=per_dollar, per_night=per_night, fees=fees,
         up=sum(v > .005 for _, v in made), of=len(made), fall=fund.fall(p for _, (*_, p) in sorted(days.items())),
-        best=max(made, key=lambda d: d[1], default=None), worst=min(made, key=lambda d: d[1], default=None), fees=book.fees,
-        estimated=state["estimated"], days=[[day, *end] for day, end in sorted(days.items())],
+        best=max(made, key=lambda d: d[1], default=None), worst=min(made, key=lambda d: d[1], default=None),
+        estimated=state["estimated"], days=[[day, round(v, 2), had] for day, (v, had, _) in sorted(days.items())],
         sealed=dict(sorted(sealed.items())))
 
 
@@ -156,11 +169,12 @@ def main(folder):
     account, now = exchange.Account(os.environ["POLYMARKET_KEY_ID"], os.environ["POLYMARKET_SECRET_KEY"]), time.time()
     book, worth, middle, fits = look(account, now)
     deposits, put_in = remember(state, book, now, worth)
-    data = rounded(shown(state, book, deposits, put_in, now, worth, middle, fits))
+    data = rounded(shown(state, deposits, put_in, now, worth, middle, fits))
     with open(f"{folder}/data.json", "w") as file:
         json.dump(data, file)
     with open(STATE, "wb") as file:
         file.write(seal(state_key(), state))
+    time.sleep(max(0., now + SECONDS - time.time()))  # the log shows how long this took, and that would tell how many bets there are
     print("done")
 
 

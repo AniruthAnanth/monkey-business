@@ -27,48 +27,43 @@ class Deposit:
 
 
 def register(moves):
-    """-> the deposits, with the units each one has now. Money out is taken from all of them in proportion"""
-    deposits = []
+    """-> the deposits, with the units each one has now, and the last price of a unit. Money out is taken from all in proportion"""
+    deposits, price = [], 1.
     for move in sorted(moves, key=lambda m: m.at):
         units = sum(d.units for d in deposits)
-        if move.worth <= 0:  # nothing was left: the old units are worth nothing for ever
+        if units > 0 and move.worth < .005:  # everything was lost: the old units are worth nothing for ever
             for d in deposits:
                 d.units = 0.
-            units = 0.
-        price = move.worth / units if units > 0 else 1.
+            units, price = 0., 1.
+        elif units > 0:
+            price = move.worth / units
         if move.amount > 0:
             deposits.append(Deposit(move.at, move.kind, move.amount, price, move.amount / price))
         elif units > 0:
-            gone = min(1., -move.amount / move.worth)
+            gone = 1. if move.worth + move.amount < .005 else -move.amount / move.worth
             for d in deposits:
                 d.out += d.units * gone * price
                 d.units *= 1 - gone
-    return deposits
+    return deposits, price
 
 
-def price_of(worth, deposits):
+def price_of(worth, deposits, last=1.):
+    """last: the price that stays when all the money was taken out"""
     units = sum(d.units for d in deposits)
-    return worth / units if units > 0 else 1.
-
-
-def between(at, before, after):
-    """The worth at a moment between two looks (time, worth), on the straight line from one to the other"""
-    (t0, v0), (t1, v1) = before, after
-    part = min(1., max(0., (at - t0) / (t1 - t0))) if t1 > t0 else 1.
-    return v0 + part * (v1 - v0)
+    return worth / units if units > 0 else last
 
 
 def new_moves(found, before, after):
-    """found: [(time, kind, amount)] that came since the look before. after: the look now, with that money in it.
-    What the account was worth just before each one. Money that was sent earlier but arrived only now counts from now on,
-    so it never changes the units of what came in before"""
-    now, worth = after
-    market = now, worth - sum(amount for *_, amount in found)  # as if no money had moved
-    moves, earlier = [], 0.
+    """found: [(time, kind, amount)] that came since the look before. before, after: (time, worth) of that look and of this one.
+    -> what the account was worth just before each one. New money buys at the last price from before it came, so that what it
+    costs to bet it is shared by all. Money out goes at the price of now. Money that was sent earlier counts from the look before"""
+    (then, level), (now, worth) = before, after
+    moves, left = [], sum(amount for *_, amount in found)
     for sent, kind, amount in sorted(found):
-        at = min(now, max(before[0], sent))
-        moves.append(Move(at, kind, amount, between(at, before, market) + earlier))
-        earlier += amount
+        if amount < 0:
+            level = max(-amount, worth - left)  # what is there now was there after it
+        moves.append(Move(min(now, max(then, sent)), kind, amount, level))
+        level, left = level + amount, left - amount
     return moves
 
 

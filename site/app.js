@@ -8,12 +8,10 @@ const percent = v => (v > 0 ? "+" : v < 0 ? "−" : "") + (100 * Math.abs(v)).to
 const cents = v => (v > 0 ? "+" : v < 0 ? "−" : "") + (100 * Math.abs(v)).toFixed(1) + "¢";
 const moment = at => new Date(at * 1000).toLocaleString("en-US", {dateStyle: "medium", timeStyle: "short"});
 const day = d => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", {month: "short", day: "numeric", timeZone: "UTC"});
-const color = v => v > .004 ? "up" : v < -.004 ? "down" : "";
 
-function make(tag, text = "", kind = "") {
+function make(tag, text = "") {
   const e = document.createElement(tag);
   e.textContent = text;
-  if (kind) e.className = kind;
   return e;
 }
 
@@ -27,7 +25,7 @@ function table(rows, head) {
   }
   for (const row of rows) {
     const line = make("tr");
-    line.append(...row.map(x => Array.isArray(x) ? make("td", x[0], x[1]) : make("td", x)));
+    line.append(...row.map(x => make("td", x)));
     body.append(line);
   }
   t.append(body);
@@ -55,7 +53,7 @@ function graph(days) {
   const most = Math.ceil(highest * 1.02 / step) * step;
   const x = i => left + i * (W - left - right) / Math.max(1, days.length - 1), y = v => top + (H - top - bottom) * (1 - v / most);
   for (let v = 0; v <= most; v += step) {
-    add("line", {x1: left, x2: W - right, y1: y(v), y2: y(v), stroke: "var(--line)"});
+    add("line", {x1: left, x2: W - right, y1: y(v), y2: y(v), stroke: "currentColor", "stroke-opacity": .15});
     add("text", {x: left - 6, y: y(v) + 4, "text-anchor": "end"}, "$" + v);
   }
   const every = Math.ceil(days.length / 5);
@@ -63,14 +61,14 @@ function graph(days) {
     if ((days.length - 1 - i) % every === 0) add("text", {x: x(i), y: H - 6, "text-anchor": i === days.length - 1 ? "end" : "middle"}, day(d[0]));
   });
   const path = column => days.map((d, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(d[column]).toFixed(1)}`).join("");
-  add("path", {d: path(2), fill: "none", stroke: "var(--dim)", "stroke-width": 1.5, "stroke-dasharray": "4 4"});
-  add("path", {d: path(1), fill: "none", stroke: "var(--worth)", "stroke-width": 2, "stroke-linejoin": "round"});
-  const line = add("line", {y1: top, y2: H - bottom, stroke: "var(--dim)", visibility: "hidden"});
-  const dot = add("circle", {r: 4, fill: "var(--worth)", visibility: "hidden"});
-  const figure = make("figure"), said = make("figcaption", "", "dim");
+  add("path", {d: path(2), fill: "none", stroke: "currentColor", "stroke-width": 1, "stroke-dasharray": "4 4"});
+  add("path", {d: path(1), fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linejoin": "round"});
+  const line = add("line", {y1: top, y2: H - bottom, stroke: "currentColor", visibility: "hidden"});
+  const dot = add("circle", {r: 4, fill: "currentColor", visibility: "hidden"});
+  const figure = make("figure"), said = make("figcaption");
   const tell = i => {
     const d = days[i], about = data.estimated.includes(d[0]) ? "about " : "";
-    said.textContent = `${day(d[0])}: worth ${about}${dollars(d[1])} (blue), put in ${dollars(d[2])} (dashed)`;
+    said.textContent = `${day(d[0])}: worth ${about}${dollars(d[1])} (line), put in ${dollars(d[2])} (dashes)`;
   };
   svg.addEventListener("pointermove", e => {
     const box = svg.getBoundingClientRect(), at = (e.clientX - box.left) / box.width * W;
@@ -91,19 +89,21 @@ function graph(days) {
 
 // ---- the three pages ----
 
-function head(name, worth, profit, base) {
-  return [make("p", name, "dim"), make("p", dollars(worth), "big"),
-          make("p", `${gain(profit)} profit` + (base ? ` (${percent(profit / base)} on ${dollars(base)} put in)` : ""), color(profit))];
-}
+const head = (name, worth, came, out, profit) => [make("p", name), table([
+  ["Worth", dollars(worth)],
+  ["Put in", dollars(came)],
+  ...(out > .004 ? [["Taken out", dollars(out)]] : []),
+  ["Profit", gain(profit) + (came ? ` (${percent(profit / came)})` : "")],
+])];
 
 function whole() {
-  const d = data, ofDay = x => x ? [`${gain(x[1])}, ${day(x[0])}`, color(x[1])] : "–";
-  view.replaceChildren(...head("Whole portfolio, if everything was sold right now", d.worth, d.profit, d.put_in), graph(d.days), table([
-    ["Today", [gain(d.today), color(d.today)]],
-    ["Last 7 days", [gain(d.week), color(d.week)]],
-    ["Growth of $1 since day one", [`$${(1 + d.growth).toFixed(3)} (${percent(d.growth)})`, color(d.growth)]],
-    ["Made per $1 bet", [cents(d.per_dollar), color(d.per_dollar)]],
-    ["Made per $1 held overnight, each night", [cents(d.per_night), color(d.per_night)]],
+  const d = data, ofDay = x => x ? `${gain(x[1])}, ${day(x[0])}` : "–";
+  view.replaceChildren(...head("Whole portfolio, if everything was sold right now:", d.worth, d.came, d.came - d.put_in, d.profit), graph(d.days), table([
+    ["Today", d.today === null ? "–" : gain(d.today)],
+    ["Last 7 days", gain(d.week)],
+    ["Growth of $1 since day one", `$${(1 + d.growth).toFixed(3)} (${percent(d.growth)})`],
+    ["Made per $1 bet", cents(d.per_dollar)],
+    ["Made per $1 held overnight", cents(d.per_night)],
     ["Days up", `${d.up} of ${d.of}`],
     ["Best day", ofDay(d.best)],
     ["Worst day", ofDay(d.worst)],
@@ -115,21 +115,20 @@ function whole() {
 
 function deposit(d) {
   const rows = [
-    ["Put in", dollars(d.amount) + (d.bonus ? " bonus" : "")],
-    ["Came in", moment(d.at)],
+    ["Came in", moment(d.at) + (d.bonus ? ", bonus" : "")],
     ["Share of the portfolio", (100 * d.share).toFixed(1) + "%"],
     ["Price of a unit then", "$" + d.price.toFixed(4)],
     ["Price of a unit now", "$" + d.now.toFixed(4)],
   ];
-  if (d.out > .004) rows.push(["Already paid out", dollars(d.out)]);
-  view.replaceChildren(...head(`Deposit ${d.id}, if cashed out right now`, d.worth, d.profit, d.amount), table(rows), back());
+  view.replaceChildren(...head(`Deposit ${d.id}, if cashed out right now:`, d.worth, d.amount, d.out, d.profit), table(rows), back());
 }
 
 function every(deposits) {
-  const box = make("div", "", "scroll");
-  box.append(table(deposits.map(d => [d.id, moment(d.at), dollars(d.amount), dollars(d.worth), [gain(d.profit), color(d.profit)]]),
+  const box = make("div");
+  box.className = "scroll";
+  box.append(table(deposits.map(d => [d.id, moment(d.at), dollars(d.amount), dollars(d.worth), gain(d.profit)]),
                    ["ID", "Came in", "Put in", "Cash out", "Profit"]));
-  view.replaceChildren(make("p", "All deposits, if cashed out right now", "dim"), box, back());
+  view.replaceChildren(make("p", "All deposits, if cashed out right now:"), box, back());
 }
 
 function back() {
@@ -162,12 +161,14 @@ function age() {
   note.textContent = `Updated ${ago} ago.` + (data.fits ? "" : " The cash does not add up at the moment, so these numbers may be off.");
 }
 
+const asked = () => tidy(location.hash.replace(/%[0-9a-f]{2}/gi, ""));
+
 async function draw() {
   if (!data) return;
-  const code = tidy(decodeURIComponent(location.hash.slice(1)));
+  const code = asked();
   if (!code) return whole();
   const found = await unlock(code);
-  if (code !== tidy(decodeURIComponent(location.hash.slice(1)))) return;  // another one was asked for meanwhile
+  if (code !== asked()) return;  // another one was asked for meanwhile
   if (!found) view.replaceChildren(make("p", `No deposit has the ID ${code}. A new one can take an hour to show up.`), back());
   else if (found.deposits) every(found.deposits);
   else deposit(found.deposit);

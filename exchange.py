@@ -3,6 +3,7 @@ import base64
 import json
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
@@ -42,18 +43,21 @@ class Account:
         return get("https://api.polymarket.us" + path + query, {
             "X-PM-Access-Key": self.id, "X-PM-Timestamp": now, "X-PM-Signature": signature})
 
-    def activities(self):
-        found, cursor = [], ""
+    def pages(self, path):
+        cursor = ""
         for _ in range(PAGES):
-            page = self.get("/v1/portfolio/activities", "?limit=100" + (cursor and f"&cursor={urllib.parse.quote(cursor, '')}"))
-            found += page.get("activities") or []
+            page = self.get(path, "?limit=100" + (cursor and f"&cursor={urllib.parse.quote(cursor, '')}"))
+            yield page
             cursor = page.get("nextCursor") or ""
             if page.get("eof") or not cursor:
-                return found
-        raise RuntimeError("more activities than expected")
+                return
+        raise RuntimeError("more pages than expected")
+
+    def activities(self):
+        return [a for page in self.pages("/v1/portfolio/activities") for a in page.get("activities") or []]
 
     def positions(self):
-        return self.get("/v1/portfolio/positions").get("positions") or {}
+        return {slug: p for page in self.pages("/v1/portfolio/positions") for slug, p in (page.get("positions") or {}).items()}
 
     def cash(self):
         return float(self.get("/v1/account/balances")["balances"][0]["buyingPower"])
@@ -111,9 +115,11 @@ def add_result(book, result):
 
 
 def add_change(book, at, kind, change):
-    if not str(change.get("status")).endswith("COMPLETED"):
+    status = str(change.get("status"))
+    amount = float((change.get("metadata") or {}).get("net_amount") or money(change, "amount"))  # after the fee of a card
+    early = sum(money(part, "advancedAmount") for part in change.get("transactions") or [])  # can be bet before it has cleared
+    if not status.endswith(("COMPLETED", "PARTIALLY_REFUNDED")) and not (status.endswith("PENDING") and 0 < amount <= early):
         return
-    amount = money(change, "amount")
     amount = -abs(amount) if "WITHDRAWAL" in kind else amount
     book.cash += amount
     if not re.search("REBATE|LIQUIDITY|REWARD", kind):  # those are earned
@@ -138,6 +144,7 @@ def read_book(activities, today):
         book.nights += sum(book.cost.values())
         night += timedelta(1)
     book.held = {slug: n for slug, n in book.held.items() if abs(n) > 1e-6}
+    book.cash = round(book.cash, 6)
     return book
 
 
@@ -150,7 +157,12 @@ def fee_rate(now):
 
 def offers(slug):
     """-> buyers and sellers of YES as (price, contracts), best first. None: the market is not open"""
-    market = get(f"https://gateway.polymarket.us/v1/markets/{slug}/book?_={time.time():.3f}")["marketData"]
+    try:
+        market = get(f"https://gateway.polymarket.us/v1/markets/{slug}/book?_={time.time():.3f}")["marketData"]
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        return None
     if market.get("state") != "MARKET_STATE_OPEN":
         return None
     def side(name):
