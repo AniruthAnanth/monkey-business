@@ -182,7 +182,7 @@ async function draw() {
   if (!code) return front();
   const found = await unlock(code);
   if (code !== asked()) return;  // another one was asked for meanwhile
-  if (!found) view.replaceChildren(make("p", `No deposit has the ID ${code}. A new one can take an hour to show up.`), back());
+  if (!found) view.replaceChildren(make("p", `No deposit has the ID ${code}. A new one can take some minutes to show up.`), back());
   else if (found.deposits) owner(found.whole, found.deposits);
   else deposit(found.deposit);
 }
@@ -206,5 +206,5 @@ document.getElementById("look").addEventListener("submit", e => {
 });
 addEventListener("hashchange", draw);
 setInterval(age, 30000);
-setInterval(load, 300000);
+setInterval(load, 60000);
 load();

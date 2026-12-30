@@ -1,4 +1,4 @@
-"""One look at the account, then the files of the site: python3 poll.py <folder>. poll.yml runs it every 30 minutes.
+"""One look at the account, then the files of the site: python3 poll.py <folder>. poll.yml runs it every 5 minutes.
 
 Keys come from the environment: POLYMARKET_KEY_ID, POLYMARKET_SECRET_KEY, SITE_KEY. The log of a public repository is public,
 so this prints no market, no amount and no error text of the exchange.

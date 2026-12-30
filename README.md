@@ -1,6 +1,6 @@
 # Monkey Business
 
-One small trading account on Polymarket US, read every 30 minutes and shown on a plain page.
+One small trading account on Polymarket US, read every 5 minutes and shown on a plain page.
 
 - `exchange.py` reads the account and the order books. Only GET requests.
 - `fund.py` is the accounting: money in buys units, money out gives units back, as in a fund.

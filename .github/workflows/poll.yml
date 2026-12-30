@@ -1,7 +1,7 @@
 name: poll
 on:
   schedule:
-    - cron: "7,37 * * * *" # GitHub may start it some minutes late
+    - cron: "3-58/5 * * * *" # the shortest that GitHub allows, and it may start some minutes late
   workflow_dispatch:
 permissions:
   contents: write # the state branch
