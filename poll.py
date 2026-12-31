@@ -162,6 +162,8 @@ def shown(state, deposits, put_in, now, worth, middle, fits, swing):
         up=sum(v > .005 for _, v in made), of=len(made), fall=fund.fall(p for _, (*_, p) in sorted(days.items())),
         best=max(made, key=lambda d: d[1], default=None), worst=min(made, key=lambda d: d[1], default=None),
         estimated=state["estimated"], days=[[day, *end] for day, end in sorted(days.items())])
+    if os.environ.get("SHADOW_SUMMARY"):
+        whole["shadow"] = json.loads(os.environ["SHADOW_SUMMARY"])
     salt = secrets.token_hex(8)  # so the parts have new names at every look
     sealed = dict(page_for(name, rounded(value), salt) for name, value in [
         (code("owner"), {"whole": whole, "deposits": each}), *((d["id"], {"deposit": d}) for d in each)])

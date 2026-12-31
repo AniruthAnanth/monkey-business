@@ -7,3 +7,27 @@ figure, table, form { margin: 1em 0; }
 svg { width: 100%; height: auto; touch-action: pan-y; }
 svg text { font-size: 12px; fill: currentColor; }
 .scroll { overflow-x: auto; white-space: nowrap; }
+
+/* Keep dense owner tables usable without shrinking their numbers on small screens. */
+* { box-sizing: border-box; }
+body { width: min(100% - 1.25rem, 56rem); }
+main { min-width: 0; }
+.scroll { max-width: 100%; overscroll-behavior-inline: contain; scrollbar-width: thin; }
+.scroll table { width: max-content; min-width: 100%; }
+td, th { padding: .35rem .7rem .35rem 0; }
+figure { min-width: 0; }
+svg { display: block; min-height: 11rem; }
+#view > p { max-width: 68ch; }
+#view table { font-variant-numeric: tabular-nums; }
+@media (max-width: 42rem) {
+  body { font-size: 14px; line-height: 1.45; margin: .6rem auto; padding: 0 .2rem; }
+  h1 { font-size: clamp(1.15rem, 6vw, 1.55rem); line-height: 1.2; }
+  #view { min-width: 0; }
+  figure { margin: .75rem 0; }
+  svg { min-height: 12rem; }
+  td, th { padding: .35rem .55rem .35rem 0; }
+  #look { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .5rem; align-items: center; }
+  #look input { width: 100%; min-width: 0; }
+  #look label { white-space: nowrap; }
+  #note { font-size: .85rem; }
+}

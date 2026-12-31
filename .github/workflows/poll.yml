@@ -42,6 +42,7 @@ jobs:
         env:
           POLYMARKET_KEY_ID: ${{ secrets.POLYMARKET_KEY_ID }}
           POLYMARKET_SECRET_KEY: ${{ secrets.POLYMARKET_SECRET_KEY }}
+          SHADOW_SUMMARY: ${{ secrets.SHADOW_SUMMARY }}
           SITE_KEY: ${{ secrets.SITE_KEY }}
       - name: Keep it for the next look
         run: ./keep.sh

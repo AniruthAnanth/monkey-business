@@ -16,6 +16,8 @@ function make(tag, text = "") {
 }
 
 function table(rows, head) {
+  const wrap = make("div");
+  wrap.className = "scroll";
   const t = make("table"), body = make("tbody");
   if (head) {
     const h = make("thead"), line = make("tr");
@@ -29,7 +31,8 @@ function table(rows, head) {
     body.append(line);
   }
   t.append(body);
-  return t;
+  wrap.append(t);
+  return wrap;
 }
 
 // ---- the graph: worth, and the money put in ----
@@ -77,6 +80,10 @@ function graph(days, estimated) {
     for (const [k, v] of [["cx", x(i)], ["cy", y(days[i][1])], ["visibility", "visible"]]) dot.setAttribute(k, v);
     tell(i);
   });
+  svg.addEventListener("pointercancel", () => {
+    line.setAttribute("visibility", "hidden");
+    dot.setAttribute("visibility", "hidden");
+  });
   svg.addEventListener("pointerleave", () => {
     line.setAttribute("visibility", "hidden");
     dot.setAttribute("visibility", "hidden");
@@ -123,6 +130,19 @@ function deposit(d) {
   ]), back());
 }
 
+function shadowCapacity(summary) {
+  if (!summary) return make("p", "Shadow capacity · awaiting observations at 1×, 2×, 5×, 10× and 100×.");
+  const box = make("div"), amount = n => n == null ? "–" : gain(n);
+  box.className = "scroll";
+  box.append(make("p", `Shadow capacity · simulated · updated ${moment(summary.at)}`),
+    table(summary.rows.map(r => [r.scale + "×", r.filled + " / " + r.intended, r.events,
+      amount(r.net), amount(r.without_best), amount(r.extra)]),
+      ["Size", "Filled / wanted", "Resolved events", "Net", "Ex best", "Extra vs 1×"]));
+  const one = summary.rows[0];
+  box.append(make("p", `1× matched buys: ${one.matched}. Simulated ${one.modeled} contracts, actual ${one.actual}. ${one.pending} event groups pending.`));
+  return box;
+}
+
 function owner(d, deposits) {
   const ofDay = x => x ? `${gain(x[1])}, ${day(x[0])}` : "–", box = make("div");
   box.className = "scroll";
@@ -141,7 +161,7 @@ function owner(d, deposits) {
     ["Deepest fall from a high", percent(d.fall)],
     ["Fees paid", dollars(d.fees)],
     ["Worth at middle prices", dollars(d.middle)],
-  ]), make("p", "All deposits:"), box, back());
+  ]), shadowCapacity(d.shadow), make("p", "All deposits:"), box, back());
 }
 
 function back() {
